@@ -174,12 +174,14 @@ client = OpenAI(api_key=openai_api_key)
 # One RAG pipeline per variant, each with its own Chroma collection and its own
 # web pages / PDFs, as listed in rag_sources.json (see rag_sources.py). Chat
 # requests retrieve from the pipeline of their variant (see _request_variant).
-def _build_rag_pipeline(sources):
+def _build_rag_pipeline(variant_key, sources):
+    index_root = os.getenv('CHROMA_PERSIST_DIRECTORY') or 'chroma_db'
     return build_rag_pipeline(sources, openai_text_model=OPENAI_TEXT_MODEL,
+                              persist_directory=os.path.join(index_root, variant_key),
                               max_completion_tokens=MAX_COMPLETION_TOKENS)
 
 # Startup fails loudly on a bad sources file or an unreachable vector store.
-_rag_pipelines = {key: _build_rag_pipeline(sources) for key, sources in load_rag_sources().items()}
+_rag_pipelines = {key: _build_rag_pipeline(key, sources) for key, sources in load_rag_sources().items()}
 
 
 def daily_task():
@@ -196,7 +198,7 @@ def daily_task():
     rebuilt = dict(_rag_pipelines)
     for key, sources in config.items():
         try:
-            rebuilt[key] = _build_rag_pipeline(sources)
+            rebuilt[key] = _build_rag_pipeline(key, sources)
         except Exception as exc:
             logger.error(f"RAG refresh failed for '{key}', keeping the previous index: {exc}")
     _rag_pipelines = rebuilt

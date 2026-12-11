@@ -54,21 +54,19 @@ Each variant answers from **its own** vector store, listed in `rag_sources.json`
 ```
 
 - `sources` are web pages or PDF URLs; both are crawled, split and embedded.
-- To point a variant at a **different Chroma account**, add `"api_key_env"` / `"tenant_env"`
-  to its `chroma` block with the names of the env vars holding those credentials
-  (default `CHROMA_API_KEY` / `CHROMA_TENANT`). The file never holds secrets itself.
-- Two variants may **not** share a collection: each build deletes chunks whose URL is
-  not in its own list, so a shared collection would erase the other variant's sources.
-  Startup refuses to run in that case.
+- Each variant stores its Chroma index under `chroma_db/<variant>/<collection>`.
+  Set `CHROMA_PERSIST_DIRECTORY` to point the backend at a different directory.
+  On Render, use a persistent disk path to retain indexes across restarts and deploys.
+- Keep distinct `chroma` targets in `rag_sources.json`. The loader still validates the
+  `database` and `collection` fields for compatibility with existing files.
 - The file is read at startup and again by the nightly refresh (1 AM), so curating
   sources on the server needs no redeploy. Set `RAG_SOURCES_FILE=/path/to/file.json`
   to keep it outside the repo (recommended on sackend, so `git pull` can't overwrite it).
   On Render the filesystem is ephemeral — edit the copy in the repo and redeploy.
 - A broken file or a failed rebuild is logged and the previous index keeps serving.
-- Adding a variant's first collection re-embeds every source once (OpenAI embedding cost).
-- Rebuilds embed only sources whose text changed (hash per source, paged Chroma reads —
-  Chroma Cloud caps reads at 300 records). Changing `EMBEDDING_MODEL` (`rag_pipeline.py`)
-  re-embeds everything, so use new collection names when you do.
+- A new local collection crawls and embeds its configured sources on startup.
+  Later rebuilds re-embed changed sources. Changing `EMBEDDING_MODEL`
+  (`rag_pipeline.py`) requires new collection names.
 - Optional `content_selector` (CSS, e.g. `"main"`) indexes only that element of a page.
   "Last reviewed/updated …" lines are ignored, so a re-dated page isn't re-embedded.
 - `note` on a source is documentation only — the loader ignores it.
