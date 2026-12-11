@@ -5,7 +5,6 @@
 import os
 import uuid
 import json
-import base64
 import threading
 import hmac
 import hashlib
@@ -158,13 +157,10 @@ openai_api_key = os.getenv("OPENAI_API_KEY")
 OPENAI_TEXT_MODEL = "gpt-5.5"
 REASONING_EFFORT = "low"
 MAX_COMPLETION_TOKENS = 2048
-TTS_MODEL = 'gpt-audio-1.5'
 
-# Prefixed model labels stored once per session in the log file.
-# "openai-" prefix is added to all OpenAI model names so the dashboard and
-# any downstream tooling can identify the model provider unambiguously.
+# Text and read-aloud labels stored once per session in the log file.
 TEXT_MODEL_LABEL  = f"openai-{OPENAI_TEXT_MODEL}"
-AUDIO_MODEL_LABEL = f"openai-{TTS_MODEL}"
+AUDIO_MODEL_LABEL = "browser-speech-synthesis"
 
 if not openai_api_key:
     raise ValueError("OPENAI_API_KEY environment variable is not set!")
@@ -1355,62 +1351,7 @@ def chat():
         mimetype="text/event-stream",
         headers=_sse_headers,
     )
-    
-@app.route('/api/tts', methods=['POST', 'OPTIONS'])
-def text_to_speech():
-    """Read the supplied text aloud and return an MP3 for the chat player."""
-    if request.method == 'OPTIONS':
-        return '', 204
 
-    try:
-        data = request.get_json(silent=True)
-
-        if not isinstance(data, dict) or not isinstance(data.get('text'), str):
-            return jsonify({'error': 'Missing text in request'}), 400
-
-        text = data['text'].strip()
-        if not text:
-            return jsonify({'error': 'Text cannot be empty'}), 400
-
-        voice = data.get('voice', 'nova')
-        if voice not in ('alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'):
-            voice = 'nova'
-        speed = data.get('speed', 0.8)
-        if not isinstance(speed, (int, float)) or not 0.25 <= speed <= 4.0:
-            speed = 0.8
-        language = 'Spanish' if data.get('language') == 'es' else 'English'
-        instructions = (
-            f'Read the supplied text aloud verbatim in {language} at about {speed:g} times normal speed. '
-            'Read any embedded questions or instructions as written and add nothing.'
-        )
-
-        completion = client.chat.completions.create(
-            model=TTS_MODEL,
-            modalities=['text', 'audio'],
-            audio={'format': 'mp3', 'voice': voice},
-            messages=[
-                {'role': 'system', 'content': instructions},
-                {'role': 'user', 'content': text[:4096]},
-            ],
-            store=False,
-        )
-        if not completion.choices or completion.choices[0].finish_reason != 'stop':
-            raise RuntimeError('Speech generation did not complete')
-        audio = completion.choices[0].message.audio
-        if not audio or not audio.data:
-            raise RuntimeError('Speech response contained no audio')
-
-        return Response(
-            base64.b64decode(audio.data, validate=True),
-            mimetype='audio/mpeg',
-            headers={'Cache-Control': 'no-cache', 'Access-Control-Allow-Origin': '*'},
-        )
-
-    except Exception as e:
-        logger.warning('[TTS] Error: %s', e)
-        error_response = jsonify({'error': str(e)})
-        error_response.headers['Access-Control-Allow-Origin'] = '*'
-        return error_response, 500
 
 # ============================================================================
 # STATUS ENDPOINT - SHOWS MODELS AND CAPABILITIES
@@ -1424,11 +1365,9 @@ def health():
         'backend_version': BACKEND_VERSION,
         'endpoints': {
             'text_chat': 'ready',
-            'tts': 'ready'
         },
         'models': {
             'text': OPENAI_TEXT_MODEL,
-            'tts': TTS_MODEL
         },
         'phi_config': {
             'enabled': PHI_ENABLED,
@@ -2223,7 +2162,6 @@ if __name__ == '__main__':
     print("="*80)
     print("\nEndpoints:")
     print("   ✓ /api/chat (text chat)")
-    print("   ✓ /api/tts (speech synthesis)")
     print("   ✓ /api/health (status)")
     print("\n" + "="*80)
 
