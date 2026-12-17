@@ -26,10 +26,6 @@ from collections import defaultdict
 
 
 
-chroma_setting = Settings(anonymized_telemetry=False)
-USE_CHROMA_CLOUD = True
-
-
 # Shared system-prompt rules for the HPV assistant — the single source of truth
 # (the frontend sends no system message). Audience-specific lines (general vs
 # post-partum, see variants.py) are inserted by build_system_prompt(), and the
@@ -186,7 +182,6 @@ class HPVRAGPipeline:
 	"""
 	def __init__(self, rag_sources, openai_text_model='gpt-5.5', persist_directory="chroma_db", max_completion_tokens=1200):
 		self.rag_sources = rag_sources
-		# Local (non-cloud) mode keeps one directory per collection.
 		self.persist_directory = os.path.join(persist_directory, rag_sources.chroma.collection)
 
 		self.openai_text_model = openai_text_model
@@ -200,22 +195,12 @@ class HPVRAGPipeline:
 
 
 		
-		# Initialize Vector Store
-		target = rag_sources.chroma
-		if USE_CHROMA_CLOUD:
-			self.vector_store =  Chroma(
-				collection_name=target.collection,
-				embedding_function=self.embeddings,
-				chroma_cloud_api_key=os.getenv(target.api_key_env),
-				tenant=os.getenv(target.tenant_env),
-				database=target.database,
-			)
-		else:
-			self.vector_store =  Chroma(collection_name=target.collection,
-				embedding_function= self.embeddings,
-				persist_directory=self.persist_directory,
-				client_settings=chroma_setting,
-			)
+		self.vector_store = Chroma(
+			collection_name=rag_sources.chroma.collection,
+			embedding_function=self.embeddings,
+			persist_directory=self.persist_directory,
+			client_settings=Settings(anonymized_telemetry=False),
+		)
 
 		self.urls = rag_sources.urls
 		self.content_selectors = {s.url: s.content_selector for s in rag_sources.sources}

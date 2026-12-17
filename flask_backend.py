@@ -157,13 +157,10 @@ openai_api_key = os.getenv("OPENAI_API_KEY")
 OPENAI_TEXT_MODEL = "gpt-5.5"
 REASONING_EFFORT = "low"
 MAX_COMPLETION_TOKENS = 2048
-TTS_MODEL = 'tts-1'  # or 'tts-1-hd' for higher quality
 
-# Prefixed model labels stored once per session in the log file.
-# "openai-" prefix is added to all OpenAI model names so the dashboard and
-# any downstream tooling can identify the model provider unambiguously.
+# Text and read-aloud labels stored once per session in the log file.
 TEXT_MODEL_LABEL  = f"openai-{OPENAI_TEXT_MODEL}"
-AUDIO_MODEL_LABEL = f"openai-{TTS_MODEL}"
+AUDIO_MODEL_LABEL = "browser-speech-synthesis"
 
 if not openai_api_key:
     raise ValueError("OPENAI_API_KEY environment variable is not set!")
@@ -173,12 +170,14 @@ client = OpenAI(api_key=openai_api_key)
 # One RAG pipeline per variant, each with its own Chroma collection and its own
 # web pages / PDFs, as listed in rag_sources.json (see rag_sources.py). Chat
 # requests retrieve from the pipeline of their variant (see _request_variant).
-def _build_rag_pipeline(sources):
+def _build_rag_pipeline(variant_key, sources):
+    index_root = os.getenv('CHROMA_PERSIST_DIRECTORY') or 'chroma_db'
     return build_rag_pipeline(sources, openai_text_model=OPENAI_TEXT_MODEL,
+                              persist_directory=os.path.join(index_root, variant_key),
                               max_completion_tokens=MAX_COMPLETION_TOKENS)
 
 # Startup fails loudly on a bad sources file or an unreachable vector store.
-_rag_pipelines = {key: _build_rag_pipeline(sources) for key, sources in load_rag_sources().items()}
+_rag_pipelines = {key: _build_rag_pipeline(key, sources) for key, sources in load_rag_sources().items()}
 
 
 def daily_task():
@@ -195,7 +194,7 @@ def daily_task():
     rebuilt = dict(_rag_pipelines)
     for key, sources in config.items():
         try:
-            rebuilt[key] = _build_rag_pipeline(sources)
+            rebuilt[key] = _build_rag_pipeline(key, sources)
         except Exception as exc:
             logger.error(f"RAG refresh failed for '{key}', keeping the previous index: {exc}")
     _rag_pipelines = rebuilt
@@ -1352,74 +1351,7 @@ def chat():
         mimetype="text/event-stream",
         headers=_sse_headers,
     )
-    
-@app.route('/api/tts', methods=['POST', 'OPTIONS'])
-def text_to_speech():
-    """
-    Streaming Text-to-Speech endpoint using OpenAI TTS API.
 
-    Request body:
-        { "text": "...", "language": "en"|"es", "voice": "nova", "speed": 0.8 }
-
-    Returns an audio/mpeg stream so the browser can begin playback before the
-    full audio has been generated (using MediaSource Extensions on the client).
-    """
-    # Handle OPTIONS request for CORS preflight
-    if request.method == 'OPTIONS':
-        return '', 204
-
-    try:
-        data = request.get_json()
-
-        if not data or 'text' not in data:
-            return jsonify({'error': 'Missing text in request'}), 400
-
-        text = data.get('text', '').strip()
-        language = data.get('language', 'en')
-        voice    = data.get('voice', 'nova')
-        speed    = data.get('speed', 0.8)
-
-        if not text:
-            return jsonify({'error': 'Text cannot be empty'}), 400
-
-        # OpenAI TTS maximum input length is 4 096 characters
-        if len(text) > 4096:
-            text = text[:4096]
-
-        valid_voices = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer']
-        if voice not in valid_voices:
-            voice = 'nova'
-
-        print(f"[TTS] Streaming: text='{text[:50]}...', lang={language}, voice={voice}, speed={speed}")
-
-        def _audio_chunks():
-            # with_streaming_response keeps the HTTP connection open and lets us
-            # iterate the raw binary body in chunks as OpenAI produces them.
-            with client.audio.speech.with_streaming_response.create(
-                model=TTS_MODEL,
-                voice=voice,
-                input=text,
-                response_format='mp3',
-                speed=speed,
-            ) as tts_stream:
-                for chunk in tts_stream.iter_bytes(chunk_size=4096):
-                    yield chunk
-
-        return Response(
-            stream_with_context(_audio_chunks()),
-            mimetype='audio/mpeg',
-            headers={
-                'Cache-Control':             'no-cache',
-                'X-Accel-Buffering':         'no',
-                'Access-Control-Allow-Origin': '*',
-            },
-        )
-
-    except Exception as e:
-        print(f"[TTS] Error: {str(e)}")
-        error_response = jsonify({'error': str(e)})
-        error_response.headers['Access-Control-Allow-Origin'] = '*'
-        return error_response, 500
 
 # ============================================================================
 # STATUS ENDPOINT - SHOWS MODELS AND CAPABILITIES
@@ -1433,11 +1365,9 @@ def health():
         'backend_version': BACKEND_VERSION,
         'endpoints': {
             'text_chat': 'ready',
-            'tts': 'ready'
         },
         'models': {
             'text': OPENAI_TEXT_MODEL,
-            'tts': TTS_MODEL
         },
         'phi_config': {
             'enabled': PHI_ENABLED,
@@ -2232,7 +2162,6 @@ if __name__ == '__main__':
     print("="*80)
     print("\nEndpoints:")
     print("   ✓ /api/chat (text chat)")
-    print("   ✓ /api/tts (speech synthesis)")
     print("   ✓ /api/health (status)")
     print("\n" + "="*80)
 
